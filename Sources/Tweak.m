@@ -151,13 +151,56 @@ static void ApelinLoadSkipWithBlock(id self, SEL _cmd, id unused, id block) {
 
 #pragma mark - 各 App 的拦截
 
+// 中国移动的启动页把开屏广告图放在一个整屏 UIImageView 里。它的下载/显示方法
+// 有时不会被调用（走缓存或另一条分支），所以启动页一出现就把整屏图片视图藏掉。
+static void (*ApelinOriginalCMStartAppear)(id, SEL, BOOL);
+
+static void ApelinHideLargeImageViews(UIView *root, CGFloat minHeight) {
+    for (UIView *subview in root.subviews) {
+        if ([subview isKindOfClass:[UIImageView class]] &&
+            subview.bounds.size.height >= minHeight) {
+            subview.hidden = YES;
+            ApelinNoteBlocked("UIImageView", "hideSplashAdImage");
+        }
+        ApelinHideLargeImageViews(subview, minHeight);
+    }
+}
+
+static void ApelinHookedCMStartAppear(id self, SEL _cmd, BOOL animated) {
+    if (ApelinOriginalCMStartAppear != NULL) {
+        ApelinOriginalCMStartAppear(self, _cmd, animated);
+    }
+    UIViewController *controller = (UIViewController *)self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIView *view = controller.viewIfLoaded;
+        if (view != nil) {
+            ApelinHideLargeImageViews(view, view.bounds.size.height * 0.5);
+        }
+    });
+}
+
 static void ApelinBlockChinaMobile(void) {
-    // 启动页控制器：它决定是否显示开屏广告图。
+    // 启动页 CMStartViewController：isOpenScreenAdvertising 只是第一次判断，
+    // 真正把开屏广告图画上去的是 downLoadAndShowImage: / downLoadAndShowCentreImage:。
     ApelinHook("CMStartViewController", "isOpenScreenAdvertising", (IMP)ApelinReturnNo);
+    ApelinHook("CMStartViewController", "frequencyADFlag", (IMP)ApelinReturnNo);
     ApelinHook("CMStartViewController", "loadOpenScreenImgView", (IMP)ApelinDoNothing);
+    ApelinHook("CMStartViewController", "downLoadAndShowImage:", (IMP)ApelinDoNothing);
+    ApelinHook("CMStartViewController", "downLoadAndShowCentreImage:", (IMP)ApelinDoNothing);
+    ApelinHook("CMStartViewController", "addVideoView:", (IMP)ApelinDoNothing);
     // 咪咕广告 SDK 的启动屏广告。
     ApelinHook("MIGUBootScreenAd", "isNecessaryToRequestServery", (IMP)ApelinReturnNo);
     ApelinHook("MIGUBootScreenAd", "loadAd:", (IMP)ApelinDoNothing);
+
+    Class start = ApelinClass("CMStartViewController");
+    if (start != Nil) {
+        MSHookMessageEx(start,
+                        @selector(viewDidAppear:),
+                        (IMP)ApelinHookedCMStartAppear,
+                        (IMP *)&ApelinOriginalCMStartAppear);
+        ApelinAppendLog(@"apelin-hooks.log", @"HOOK -[CMStartViewController viewDidAppear:]\n");
+    }
 }
 
 static void ApelinBlockDriver(void) {
