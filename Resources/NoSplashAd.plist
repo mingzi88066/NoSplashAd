@@ -13,6 +13,10 @@
 			<string>com.17zuoye.homework</string>
 			<string>com.laiwang.DingTalk</string>
 		</array>
+		<key>Executables</key>
+		<array>
+			<string>YIQIStudent</string>
+		</array>
 	</dict>
 </dict>
 </plist>
