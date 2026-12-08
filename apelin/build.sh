@@ -11,8 +11,8 @@ stage="$(mktemp -d "${TMPDIR:?}stage.XXXXXX")"
 trap 'rm -rf -- "${stage:?}"' EXIT
 
 NAME=NoSplashAd
-VERSION=0.0.1
-PKG_ID=local.apelin.no-splash-ad
+VERSION=1.0.0
+PKG_ID=com.mingzi88066.nosplashad
 PKG_NAME="去开屏广告"
 AUTHOR="mingzi88066"
 
