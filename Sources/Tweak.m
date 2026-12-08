@@ -13,6 +13,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <mach-o/dyld.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import <os/log.h>
 #import <substrate.h>
@@ -151,6 +152,10 @@ static void ApelinLoadSkipWithBlock(id self, SEL _cmd, id unused, id block) {
 #pragma mark - 各 App 的拦截
 
 static void ApelinBlockChinaMobile(void) {
+    // 启动页控制器：它决定是否显示开屏广告图。
+    ApelinHook("CMStartViewController", "isOpenScreenAdvertising", (IMP)ApelinReturnNo);
+    ApelinHook("CMStartViewController", "loadOpenScreenImgView", (IMP)ApelinDoNothing);
+    // 咪咕广告 SDK 的启动屏广告。
     ApelinHook("MIGUBootScreenAd", "isNecessaryToRequestServery", (IMP)ApelinReturnNo);
     ApelinHook("MIGUBootScreenAd", "loadAd:", (IMP)ApelinDoNothing);
 }
@@ -199,53 +204,127 @@ static void ApelinBlockDingTalk(void) {
     ApelinHook("DTSplashAdsManager", "fetchSplashAdsWithCompletionHandler:", (IMP)ApelinFetchEmpty);
 }
 
-// Xlife 的开屏是一个自研广告页 PagesPublicitairesViewController（启动视频 +
-// 跳过按钮）。它由启动流程弹出，直接拦掉 presentation 比让页面出现再关掉干净。
+// 启动广告页可能通过 present / push / 直接当窗口根控制器出现。这些 hook 对所有
+// 目标 App 都装，只记录不干预：拦掉界面流程会把 App 卡在启动页。
 static void (*ApelinOriginalPresent)(id, SEL, UIViewController *, BOOL, id);
 static void (*ApelinOriginalPush)(id, SEL, UIViewController *, BOOL);
+static void (*ApelinOriginalSetRoot)(id, SEL, UIViewController *);
+static void (*ApelinOriginalAddSubview)(id, SEL, UIView *);
 
-static BOOL ApelinIsStartAdPage(id controller) {
+static NSString *ApelinControllerName(id controller) {
     if (controller == nil) {
-        return NO;
+        return @"(nil)";
     }
-    NSString *name = NSStringFromClass([controller class]);
-    return [name isEqualToString:@"PagesPublicitairesViewController"];
+    UIViewController *page = (UIViewController *)controller;
+    if ([page isKindOfClass:[UINavigationController class]]) {
+        UIViewController *top = ((UINavigationController *)page).topViewController;
+        return [NSString stringWithFormat:@"Nav(%@)", NSStringFromClass([top class])];
+    }
+    return NSStringFromClass([page class]);
+}
+
+// Xlife 的开屏广告页出现后，替用户按"跳过"。
+static void (*ApelinOriginalXlifeAdAppear)(id, SEL, BOOL);
+
+static void ApelinHookedXlifeAdAppear(id self, SEL _cmd, BOOL animated) {
+    if (ApelinOriginalXlifeAdAppear != NULL) {
+        ApelinOriginalXlifeAdAppear(self, _cmd, animated);
+    }
+    ApelinNoteBlocked(object_getClassName(self), sel_getName(_cmd));
+    id page = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        @try {
+            if ([page respondsToSelector:@selector(skipBtnttonClicked)]) {
+                ((void (*)(id, SEL))objc_msgSend)(page, sel_registerName("skipBtnttonClicked"));
+            }
+        } @catch (__unused NSException *exception) {
+        }
+    });
 }
 
 static void ApelinHookedPresent(id self, SEL _cmd, UIViewController *controller, BOOL animated, id completion) {
-    if (ApelinIsStartAdPage(controller)) {
-        ApelinNoteBlocked(object_getClassName(self), sel_getName(_cmd));
-        if (completion != nil) {
-            void (^done)(void) = completion;
-            done();
-        }
-        return;
-    }
+    ApelinAppendLog(@"apelin-vc.log",
+                    [NSString stringWithFormat:@"present %@ from %s\n",
+                     ApelinControllerName(controller), object_getClassName(self)]);
     if (ApelinOriginalPresent != NULL) {
         ApelinOriginalPresent(self, _cmd, controller, animated, completion);
     }
 }
 
 static void ApelinHookedPush(id self, SEL _cmd, UIViewController *controller, BOOL animated) {
-    if (ApelinIsStartAdPage(controller)) {
-        ApelinNoteBlocked(object_getClassName(self), sel_getName(_cmd));
-        return;
-    }
+    ApelinAppendLog(@"apelin-vc.log",
+                    [NSString stringWithFormat:@"push %@ from %s\n",
+                     ApelinControllerName(controller), object_getClassName(self)]);
     if (ApelinOriginalPush != NULL) {
         ApelinOriginalPush(self, _cmd, controller, animated);
     }
 }
 
-static void ApelinBlockXlife(void) {
+static void ApelinHookedSetRoot(id self, SEL _cmd, UIViewController *controller) {
+    ApelinAppendLog(@"apelin-vc.log",
+                    [NSString stringWithFormat:@"root %@ on %s\n",
+                     ApelinControllerName(controller), object_getClassName(self)]);
+    if (ApelinOriginalSetRoot != NULL) {
+        ApelinOriginalSetRoot(self, _cmd, controller);
+    }
+}
+
+static void ApelinHookedAddSubview(id self, SEL _cmd, UIView *view) {
+    ApelinAppendLog(@"apelin-vc.log",
+                    [NSString stringWithFormat:@"window-add %@\n", NSStringFromClass([view class])]);
+    if (ApelinOriginalAddSubview != NULL) {
+        ApelinOriginalAddSubview(self, _cmd, view);
+    }
+}
+
+// 记录每次出现的控制器，判断开屏广告到底是哪个页面。
+static void (*ApelinOriginalVCAppear)(id, SEL, BOOL);
+
+static void ApelinHookedVCAppear(id self, SEL _cmd, BOOL animated) {
+    ApelinAppendLog(@"apelin-vc.log",
+                    [NSString stringWithFormat:@"appear %@\n", ApelinControllerName(self)]);
+    if (ApelinOriginalVCAppear != NULL) {
+        ApelinOriginalVCAppear(self, _cmd, animated);
+    }
+}
+
+static void ApelinInstallUILogging(void) {
     MSHookMessageEx([UIViewController class],
                     @selector(presentViewController:animated:completion:),
                     (IMP)ApelinHookedPresent,
                     (IMP *)&ApelinOriginalPresent);
+    MSHookMessageEx([UIViewController class],
+                    @selector(viewDidAppear:),
+                    (IMP)ApelinHookedVCAppear,
+                    (IMP *)&ApelinOriginalVCAppear);
     MSHookMessageEx([UINavigationController class],
                     @selector(pushViewController:animated:),
                     (IMP)ApelinHookedPush,
                     (IMP *)&ApelinOriginalPush);
-    ApelinAppendLog(@"apelin-hooks.log", @"HOOK -[UIViewController presentViewController:…]\n");
+    MSHookMessageEx([UIWindow class],
+                    @selector(setRootViewController:),
+                    (IMP)ApelinHookedSetRoot,
+                    (IMP *)&ApelinOriginalSetRoot);
+    MSHookMessageEx([UIWindow class],
+                    @selector(addSubview:),
+                    (IMP)ApelinHookedAddSubview,
+                    (IMP *)&ApelinOriginalAddSubview);
+}
+
+static void ApelinBlockXlife(void) {
+    // Xlife 的启动流程依赖广告页被正常显示（它 push 完再换窗口根控制器），
+    // 所以不能拦，而是让页面自己立刻走"跳过"逻辑。
+    Class adPage = ApelinClass("PagesPublicitairesViewController");
+    if (adPage == Nil) {
+        ApelinAppendLog(@"apelin-hooks.log", @"MISSING CLASS PagesPublicitairesViewController\n");
+        return;
+    }
+    MSHookMessageEx(adPage,
+                    @selector(viewDidAppear:),
+                    (IMP)ApelinHookedXlifeAdAppear,
+                    (IMP *)&ApelinOriginalXlifeAdAppear);
+    ApelinAppendLog(@"apelin-hooks.log", @"HOOK -[PagesPublicitairesViewController viewDidAppear:]\n");
 }
 
 static void ApelinInstallHooks(void) {
@@ -253,6 +332,7 @@ static void ApelinInstallHooks(void) {
     os_log(TweakLog(), "installing hooks for %{public}s", bundle.UTF8String ?: "?");
     ApelinAppendLog(@"apelin-hooks.log",
                     [NSString stringWithFormat:@"# %@ %@\n", bundle, [NSDate date]]);
+    ApelinInstallUILogging();
 
     if ([bundle isEqualToString:@"com.gdmobile.gmcchh"]) {
         ApelinBlockChinaMobile();
