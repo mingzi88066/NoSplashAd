@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "projectID": "b63719b1-3d9f-4f77-9ae4-656c5afd432f",
+  "kind": "workspace",
+  "buildSystem": "external",
+  "displayName": "去广告",
+  "autoName": false,
+  "external": {
+    "script": "apelin/build.sh",
+    "interpreter": "sh",
+    "arguments": []
+  }
+}
